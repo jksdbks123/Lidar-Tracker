@@ -2,6 +2,8 @@ from BfTableGenerator import *
 from DDBSCAN import Raster_DBSCAN
 from Utils import *
 from multiprocessing import Manager
+from multiprocessing import Queue
+from multiprocessing import Pipe
 from multiprocessing import Process
 import time
 import sys
@@ -49,8 +51,8 @@ class MOT():
         self.Global_id = 0
 
         ### Online holder
-        self.Td_maps_queue = Manager().Queue(18000) # 200 temp frames
-        self.Td_maps_temp = Manager().Queue(18000) 
+        self.Td_maps_queue = Queue(18000) # 200 temp frames
+        self.parrnt_conn,self.child_cnn = Pipe()
         
         
         self.if_vis = if_vis
@@ -89,25 +91,27 @@ class MOT():
                                 min_samples= self.min_samples,Td_map_szie=self.thred_map.shape)     
         print("Initialization Done")
     
-    def update_bckmap(self,Td_maps_temp):
+    def update_bckmap(self):
 
         start_time = time.time()
-        while True:
+        aggregated_maps = []
+        while True: 
+            aggregated_maps.append(self.parrnt_conn.recv())
             if (time.time() - start_time) > self.background_update_time:
-                Used_frames = []
-                while not self.Td_maps_temp.empty():
-                    Used_frames.append(Td_maps_temp.get_nowait())
-                aggregated_maps = np.array(Used_frames)
+                aggregated_maps = np.array(aggregated_maps)
                 print("Generating Background Map:", aggregated_maps.shape)
                 self.thred_map = gen_bckmap(aggregated_maps , self.d, self.thred_s, self.N , self.delta_thred, self.step)
-                start_time = time.time() 
+                start_time = time.time()
+                aggregated_maps = []
 
-    def reading_frames(self,Td_maps_queue, Td_maps_temp):
+    def reading_frames(self,Td_maps_queue):
         frame_gen = TDmapLoader(self.pcap_path).frame_gen() 
         while True:
             frame = next(frame_gen)
-            Td_maps_queue.put(frame)
-            Td_maps_temp.put(frame)
+            Td_maps_queue.put_nowait(frame)
+            self.child_cnn.send(frame)
+            # self.child_cnn.close()
+            # self.aggregated_maps.put_nowait(frame)
 
     def mot_tracking(self,Td_maps_queue,A = A,P_em = P,H = H,Q = Q,R = R):
         
@@ -398,25 +402,25 @@ class MOT():
     def save_cur_pcd(self,pcd,f):
         op3.io.write_point_cloud(os.path.join(self.pcd_path,'%06.0f.pcd'%f), pcd)
 
-    def show_vis(self,pcd_queue):
-        vis = op3.visualization.Visualizer()
-        vis.create_window()
-        source = op3.geometry.PointCloud()
-        vis.add_geometry(source)
-        while True:
-            cur_pcd = pcd_queue.get()
-            source.points = cur_pcd.points
-            source.colors = cur_pcd.colors
-            self.vis.update_geometry(source)
-            self.vis.poll_events()
-            self.vis.update_renderer()
+    # def show_vis(self,pcd_queue):
+    #     vis = op3.visualization.Visualizer()
+    #     vis.create_window()
+    #     source = op3.geometry.PointCloud()
+    #     vis.add_geometry(source)
+    #     while True:
+    #         cur_pcd = pcd_queue.get()
+    #         source.points = cur_pcd.points
+    #         source.colors = cur_pcd.colors
+    #         self.vis.update_geometry(source)
+    #         self.vis.poll_events()
+    #         self.vis.update_renderer()
 
     def run(self):
         self.initialization()
         p_tracking = Process(target = self.mot_tracking, args = [self.Td_maps_queue,])
-        p_reading  = Process(target = self.reading_frames, args = [self.Td_maps_queue, self.Td_maps_temp])
+        p_reading  = Process(target = self.reading_frames, args = [self.Td_maps_queue,])
         # p_vis = Process(target = self.show_vis, args = [self.pcd_queue])
-        p_update = Process(target = self.update_bckmap, args = [self.Td_maps_temp]) 
+        p_update = Process(target = self.update_bckmap) 
         p_tracking.start()
         p_reading.start()
         # p_vis.start()
