@@ -1,3 +1,4 @@
+from multiprocessing.spawn import import_main_path
 from tqdm import tqdm
 import matplotlib.pyplot as plt
 import dpkt
@@ -5,154 +6,11 @@ import numpy as np
 import open3d as op3 
 import pandas as pd
 import os
-
-class RansacCollector():
-    def __init__(self,pcap_path,output_file_path,update_frame_num,thred_map_path = None): 
-        """
-        update_frame_num -> frame indexes to use in the development of td map
-        aggregated_map -> 1800 * 32 * ts
-        thred_map -> thredshold map
-        
-        """
-        self.update_frame_num = update_frame_num
-        self.pcap_path = pcap_path
-        self.aggregated_map = None
-        self.thred_map = thred_map_path
-        self.theta = np.sort(np.array([[-25,1.4],[-1,-4.2],[-1.667,1.4],[-15.639,-1.4],
-                            [-11.31,1.4],[0,-1.4],[-0.667,4.2],[-8.843,-1.4],
-                            [-7.254,1.4],[0.333,-4.2],[-0.333,1.4],[-6.148,-1.4],
-                            [-5.333,4.2],[1.333,-1.4],[0.667,4.2],[-4,-1.4],
-                            [-4.667,1.4],[1.667,-4.2],[1,1.4],[-3.667,-4.2],
-                            [-3.333,4.2],[3.333,-1.4],[2.333,1.4],[-2.667,-1.4],
-                            [-3,1.4],[7,-1.4],[4.667,1.4],[-2.333,-4.2],
-                            [-2,4.2],[15,-1.4],[10.333,1.4],[-1.333,-1.4]
-                            ])[:,0])
-        self.azimuths = np.arange(0,360,0.2)
-        
-        if 'OutputFile' not in os.listdir(output_file_path):
-            os.mkdir(os.path.join(output_file_path,'OutputFile'))
-        self.output_path = os.path.join(output_file_path,'OutputFile')
-        
-        
-    def gen_tdmap(self):
-    
-        lidar_reader = TDmapLoader(self.pcap_path)
-        frame_gen = lidar_reader.frame_gen()
-        td_maps = [] 
-        print('Loading pcap...')
-        for i in tqdm(range(self.update_frame_num)):
-            one_frame = next(frame_gen)
-            td_maps.append(one_frame)
-        aggregated_maps = np.array(td_maps) # 1800 * 32 * len(ts)
-        self.aggregated_map = aggregated_maps
-
-    def gen_thredmap(self,d,thred_s,N,delta_thred,step):
-        
-        if self.aggregated_map is None:
-            return None
-        aggregated_maps_temp = self.aggregated_map.copy()
-        threshold_map = np.zeros((32,1800))
-        
-        print('Generating Threshold Map')
-        for i in range(32):
-            for j in range(1800):
-                t_s = aggregated_maps_temp[:,i,j].copy()
-                threshold_value = self.get_thred(t_s,d,thred_s,N,delta_thred,step)
-                threshold_map[i,j] = threshold_value
-        self.thred_map = threshold_map
-
-    def get_thred_modified(self,ts,d ,thred_s ,N ,delta_thred ,step):# Ransac Para
-        ts_temp = ts.copy()
-        ts_temp[ts_temp == 0] = 1000
-        valid_dises = []
-        for i in range(N):
-            sample = np.random.choice(ts_temp,replace=False)
-            if len(ts_temp[(ts_temp > sample - d)&(ts_temp < sample + d)])/len(ts_temp) > thred_s:
-                valid_dises.append(sample)
-        if len(valid_dises) == 0:
-            return 1000
-            
-        cur_thred = np.min(valid_dises)
-        
-        while True:
-            next_thred = cur_thred - step
-            if (len(ts[ts > next_thred])/len(ts) - len(ts[ts > cur_thred])/len(ts)) < delta_thred:
-                break
-            cur_thred = next_thred
-            
-        return next_thred
-    def get_thred(self,ts,d ,thred_s ,N ,delta_thred ,step ):# Ransac Para
-        
-        emp_ratio = len(ts[ts==0])/len(ts)
-        if emp_ratio > 0.8:
-            return 1000
-        ts = ts[ts!=0]
-        flag = True                             
-        for i in range(N):
-            sample = np.random.choice(ts,replace=False)
-            if len(ts[(ts > sample - d)&(ts < sample + d)])/len(ts) > thred_s:
-                flag = False
-                break
-        if flag:
-            return 1000
-        cur_thred = sample
-        while True:
-            next_thred = cur_thred - step
-            if (len(ts[ts > next_thred])/len(ts) - len(ts[ts > cur_thred])/len(ts)) < delta_thred:
-                break
-            cur_thred = next_thred
-        return next_thred
-    
-    def gen_pcdseq(self,frame_index_list): # gen_pcdseq is to generate pcd sequence, background points are represented by red and the targets are labeled by blue
-        
-        pcds_dir = os.path.join(self.output_path,'PcdSequence')
-        if 'PcdSequence' not in os.listdir(self.output_path):
-            os.mkdir(pcds_dir)
-        print('Saving Pcd Sequence')
-        for i in tqdm(frame_index_list):
-            pcd = self.gen_pcd(i)
-            op3.io.write_point_cloud(pcds_dir+"/{}.pcd".format(i), pcd)
-        
-                
-    def save_tdmap(self):
-        np.save(os.path.join(self.output_path,'thred_map.npy'),self.thred_map)
-        print('Thred Map Saved at',os.path.join(self.output_path ))
-    
-    def gen_pcd(self,frame_index):
-        rbg_red = np.array([204,47,107]) # red
-        rbg_blue = np.array([0,0,255]) # blue
-        td_freq_map = self.td_maps[frame_index]
-        Xs = []
-        Ys = []
-        Zs = []
-        for i in range(td_freq_map.shape[0]):
-            longitudes = self.theta[i] * np.pi / 180
-            latitudes = self.azimuths * np.pi / 180 
-            hypotenuses = td_freq_map[i] * np.cos(longitudes)
-            X = hypotenuses * np.sin(latitudes)
-            Y = hypotenuses * np.cos(latitudes)
-            Z = td_freq_map[i] * np.sin(longitudes)
-            Label =  (td_freq_map[i]<self.thred_map[i])
-            Valid_ind =  (td_freq_map[i] != 0)&(Label) # None zero index
-            Xs.append(X[Valid_ind])
-            Ys.append(Y[Valid_ind])
-            Zs.append(Z[Valid_ind])
-        Xs = np.concatenate(Xs)
-        Ys = np.concatenate(Ys)
-        Zs = np.concatenate(Zs)
-        # Labels = np.concatenate(Labels)
-        color_labels = np.full((len(Xs),3),rbg_blue)
-        # color_labels[Labels == 1] = rbg_blue
-        # color_labels[Labels == 0] = rbg_red
-        
-        pcd = op3.geometry.PointCloud()
-        pcd.points = op3.utility.Vector3dVector(np.concatenate([Xs.reshape(-1,1),Ys.reshape(-1,1),Zs.reshape(-1,1)],axis = 1))
-        pcd.colors = op3.utility.Vector3dVector(color_labels/255)
-        
-        return pcd
-    
-        
-
+import time 
+import sys 
+import cv2
+from VisulizerTools import *
+from DDBSCAN import Raster_DBSCAN
 class TDmapLoader():
     def __init__(self,file_path): 
         self.Data_order = np.array([[-25,1.4],[-1,-4.2],[-1.667,1.4],[-15.639,-1.4],
@@ -167,6 +25,7 @@ class TDmapLoader():
         self.laser_id = np.full((32,12),np.arange(32).reshape(-1,1).astype('int'))
         self.timing_offset = self.calc_timing_offsets()
         self.omega = self.Data_order[:,0]
+        self.arg_omega = np.argsort(self.omega)
         self.lidar_reader = 0
         self.file_path = file_path
         self.load_reader()
@@ -272,95 +131,122 @@ class TDmapLoader():
             return advance_angle - lagging_angle
     
     def frame_gen(self):
-        frame_initial_azimuth = -1
-        cur_azimuth = -1
-        culmulative_azimuth = 0
-        culmulative_azimuth_values = []
-        culmulative_laser_ids = []
-        culmulative_distances = []
+
         while True:
+            culmulative_azimuth = 0
+            culmulative_azimuth_values = []
+            culmulative_laser_ids = []
+            culmulative_distances = []
+            culmulative_intensities = []
             Td_map = np.zeros((32,1800))
             Intens_map = np.zeros((32,1800))
 
-            try:
-                ts,buf = next(self.lidar_reader)
-            except (StopIteration,dpkt.NeedData) as e1:
-                yield None
-            if len(buf) == 1248:
-                eth = dpkt.ethernet.Ethernet(buf)
-                data = eth.data.data.data
-                packet_status = eth.data.data.sport
-                if packet_status == 2368:
-                    if len(data)<1206: # 1206 bytes
-                        culmulative_azimuth += 2.4
-                        continue
-                    # 32,12, 32,12, （12，） azi
-                    distances,intensities,azimuth_per_block = self.parse_one_packet(data)
-                    azimuth = self.calc_precise_azimuth(azimuth_per_block) # 32 x 12
-                    
-                    
-                    if frame_initial_azimuth == -1: #initialization
-                        frame_initial_azimuth = azimuth_per_block[0]
-                        cur_azimuth = azimuth_per_block[-1]
-                        culmulative_azimuth_values.append(azimuth)
-                        culmulative_laser_ids.append(self.laser_id)
-                        culmulative_distances.append(distances)
-                        # azimuth_ind = azimuth_ind.flatten()
-                        # Td_map[self.laser_id,azimuth_ind] = distances.flatten()
-                        culmulative_azimuth += self.cal_angle_diff(azimuth_per_block[-1],azimuth_per_block[0])
-                    else:
-                        # non-initialization
-                        diff = self.cal_angle_diff(azimuth_per_block[-1],cur_azimuth)
-                        culmulative_azimuth += diff 
+            while True:
+                try:
+                    ts,buf = next(self.lidar_reader)
+                    eth = dpkt.ethernet.Ethernet(buf)
+                except :
+                    yield None
                         
-                        if culmulative_azimuth > 360: 
-                            
+                if eth.type == 2048: # for ipv4
+                    if type(eth.data.data) == dpkt.udp.UDP:
+                        data = eth.data.data.data
+                        packet_status = eth.data.data.sport
+                        if packet_status == 2368:
+                            if len(data) != 1206:
+                                continue
+                            distances,intensities,azimuth_per_block = self.parse_one_packet(data)
+                            azimuth = self.calc_precise_azimuth(azimuth_per_block) # 32 x 12
+                            cur_azimuth = azimuth_per_block[-1]
                             culmulative_azimuth_values.append(azimuth)
                             culmulative_laser_ids.append(self.laser_id)
                             culmulative_distances.append(distances)
-                            
-                            culmulative_azimuth_values = np.concatenate(culmulative_azimuth_values,axis = 1)
-                            culmulative_azimuth_values += self.Data_order[:,1].reshape(-1,1)
-                            culmulative_laser_ids = np.concatenate(culmulative_laser_ids,axis = 1).flatten()
-                            culmulative_distances = np.concatenate(culmulative_distances,axis = 1).flatten()
-                            
-                            culmulative_azimuth_inds = np.around(culmulative_azimuth_values/0.2).astype('int').flatten()
-                            culmulative_azimuth_inds[culmulative_azimuth_inds > 1799] -= 1800
-                            culmulative_azimuth_inds[culmulative_azimuth_inds < 0 ] += 1800
-                            
-                            Td_map[culmulative_laser_ids,culmulative_azimuth_inds] = culmulative_distances
-                            culmulative_azimuth = 0
-                            culmulative_azimuth_values = []
-                            culmulative_laser_ids = []
-                            culmulative_distances = []
-                            
-                            cur_azimuth = azimuth_per_block[-1]
-                            
-                            yield Td_map[np.argsort(self.omega),:] #32*1800
-                            
-                        else:
+                            culmulative_intensities.append(intensities)
+                            break 
+                
+            while True:
+                try:
+                    ts,buf = next(self.lidar_reader)
+                    eth = dpkt.ethernet.Ethernet(buf)
+                except :
+                    yield None
+                
+                if eth.type == 2048:
+                    if type(eth.data.data) == dpkt.udp.UDP:
+                        data = eth.data.data.data
+                        packet_status = eth.data.data.sport
+                        if packet_status == 2368:
+                            if len(data) != 1206:
+                                culmulative_azimuth += diff 
+                                continue
+                            """
+                            distances : (32,12)
+                            intensities : (32,12)
+                            azimuth_per_block : (12,0)
+                            """
+                            distances,intensities,azimuth_per_block = self.parse_one_packet(data)
+                            azimuth = self.calc_precise_azimuth(azimuth_per_block) # 32 x 12
                             culmulative_azimuth_values.append(azimuth)
                             culmulative_laser_ids.append(self.laser_id)
                             culmulative_distances.append(distances)
+                            culmulative_intensities.append(intensities)
+                            diff = self.cal_angle_diff(azimuth_per_block[-1],cur_azimuth)
                             cur_azimuth = azimuth_per_block[-1]
-            
+                            culmulative_azimuth += diff 
+                            
+                            if culmulative_azimuth > 359.8: 
+                                # print(len(culmulative_azimuth_values))
+                                culmulative_azimuth_values = np.concatenate(culmulative_azimuth_values,axis = 1)
+                                culmulative_azimuth_values += self.Data_order[:,1].reshape(-1,1)
+                                culmulative_laser_ids = np.concatenate(culmulative_laser_ids,axis = 1).flatten()
+                                culmulative_distances = np.concatenate(culmulative_distances,axis = 1).flatten()
+                                culmulative_intensities = np.concatenate(culmulative_intensities,axis = 1).flatten()
+                                culmulative_azimuth_inds = np.around(culmulative_azimuth_values/0.2).astype('int').flatten()
+                                culmulative_azimuth_inds[culmulative_azimuth_inds > 1799] -= 1800
+                                culmulative_azimuth_inds[culmulative_azimuth_inds < 0 ] += 1800
+                                
+                                Td_map[culmulative_laser_ids,culmulative_azimuth_inds] = culmulative_distances
+                                Intens_map[culmulative_laser_ids,culmulative_azimuth_inds] = culmulative_intensities
+                                # cur_azimuth = azimuth_per_block[-1]
+                                # sys.stdout.write('\rProcessing Time: {} ms'.format(round((time.time() - a) * 1000,2)))
+                                # sys.stdout.flush()
+                                
+                                yield Td_map[self.arg_omega,:],Intens_map[self.arg_omega,:] #32*1800
+                                break
+
+def get_image(Td_map,Inten_map):
+    Image = np.concatenate([Td_map[:,:,np.newaxis],Inten_map[:,:,np.newaxis]],axis = -1)
+    return Image
+
 if __name__ == "__main__":
-    os.chdir(r'/Users/czhui960/Documents/Lidar/RawLidarData/USAPKWY')
-    # thred_map = np.load(r'Output File/thred_map_1200.npy')
-    collector = RansacCollector(pcap_path=r'./USApkwy.pcap',update_frame_num=2000)
-    collector.gen_tdmap()
-    # collector.gen_thredmap(d = 1.4,thred_s = 0.7,N = 20,delta_thred = 1e-3,step = 0.01)
-    # collector.gen_pcdseq(np.arange(0,5000))
-    # """
+    # background_object = cv2.createBackgroundSubtractorMOG2(varThreshold=10)
+    # background_object.setNMixtures(1)
+    # background_object.setBackgroundRatio(0.5)
+    thred_map = np.load(r'D:\Test\bck.npy')
+    td_gen = TDmapLoader(r'D:\LiDAR_Data\MidTown\California\2021-12-8-18-0-0.pcap').frame_gen()
+    db = Raster_DBSCAN(window_size=[5,15],eps = 1.5,min_samples= 10,Td_map_szie=thred_map.shape)
     
-    # Run This Code, An Analysis Result Will Be Saved in The Output Folder.
+    vis = op3.visualization.Visualizer()
+    vis.create_window()
+    Td_map,Intens_map = next(td_gen)
+    # img = get_image(Td_map,Intens_map)
+    # fgmsk = background_object.apply(Td_map)
     
-    # """
-    # os.chdir(r'/Users/czhui960/Documents/Lidar/RawLidarData/LiDAR Data For Zhihui/LosAltosInt')
-    # frame_set = np.arange(0,17950,1).astype('int')
-    # Ns = [100,200,300,400,500,600,900,1000,1200,1500,1800,2000,3000,3600]
-    # collector = RansacCollector(pcap_path=r'./2020-12-19-16-30-0.pcap',frames_set = frame_set)
-    # collector.gen_tdmap()
-    # collector.sampling_effectiveness_test(Ns)
-    
-    
+    Foreground_map = (Td_map < thred_map)
+    source = get_pcd_colored(Td_map,Foreground_map)
+    vis.add_geometry(source)
+    i = 0
+    while True:
+        Td_map,Intens_map = next(td_gen)
+        # img = get_image(Td_map,Intens_map)
+        # fgmsk = background_object.apply(img,learningRate = 0.1)
+        Foreground_map = Td_map < thred_map
+        
+        pcd = get_pcd_colored(Td_map,Foreground_map)
+        source.points = pcd.points
+        source.colors = pcd.colors
+        # vis.capture_screen_image(f'D:\Test\Figs\{i}.png')
+        vis.update_geometry(source)
+        vis.poll_events()
+        vis.update_renderer()   
+        i += 1 
