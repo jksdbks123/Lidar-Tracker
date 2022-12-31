@@ -86,13 +86,13 @@ class MOT():
                 self.frame_gen = TDmapLoader(self.input_file_path).frame_gen()
 
 
-    def mot_tracking(self): 
+    def mot_tracking(self,frame_gen): 
 
         if self.if_vis:
             self.vis = op3.visualization.Visualizer()
             self.vis.create_window()
         Frame_ind = 0
-        frame_gen = TDmapLoader(self.input_file_path).frame_gen()
+        # frame_gen = TDmapLoader(self.input_file_path).frame_gen()
         # begin_time = time.time()
         
         while True: #Iterate Until a frame with one or more targets are detected 
@@ -349,4 +349,4 @@ if __name__ == "__main__":
     input_file_path = r'D:\LiDAR_Data\MidTown\Martin\2022-1-20-11-25-37R.pcap'
     mot = MOT(input_file_path,output_file_path,**params)
     mot.initialization()
-    mot.mot_tracking()
+    mot.mot_tracking(mot.frame_gen)
