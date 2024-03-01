@@ -44,7 +44,7 @@ class MOT():
         if self.if_vis:
             self.vis = None
 
-
+        self.bck_radius = 0.9
 
         
     def initialization(self):    
