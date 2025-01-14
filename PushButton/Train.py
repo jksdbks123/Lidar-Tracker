@@ -1,4 +1,4 @@
-from Model import CNNLSTMAttention,CNNLSTM
+from PushButton.Model_sigmoid import CNNLSTMAttention,CNNLSTM
 from Dataset import create_data_loaders,transform_aug,preprocessing
 import os
 import torch
@@ -159,10 +159,10 @@ if __name__ == "__main__":
     print(criterion)
     num_epochs=50
     learning_rate=0.0001
-    batch_size = 8
-    run_dir = r"D:\LiDAR_Data\2ndPHB\Video\overall_0112_FocalLoss_200x150"
+    batch_size = 12
+    run_dir = r"D:\LiDAR_Data\2ndPHB\Video\overall_0113_FocalLoss_250x150_3class"
     if not os.path.exists(run_dir):
         os.makedirs(run_dir)
-    train_folder = r'D:\LiDAR_Data\2ndPHB\Video\Dataset_0112\train'
-    val_folder = r'D:\LiDAR_Data\2ndPHB\Video\Dataset_0112\train'
+    train_folder = r'D:\LiDAR_Data\2ndPHB\Video\Dataset_0113\train'
+    val_folder = r'D:\LiDAR_Data\2ndPHB\Video\Dataset_0113\valid'
     train_model(device,num_epochs,learning_rate,batch_size,criterion,transform_aug,preprocessing,train_folder, val_folder, run_dir)
