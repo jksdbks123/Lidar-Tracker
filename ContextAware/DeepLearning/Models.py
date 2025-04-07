@@ -174,29 +174,31 @@ class BidirectionalRNNLaneReconstructor(nn.Module):
         reconstructed = self.sigmoid(outputs)
         reconstructed = reconstructed.reshape(-1, num_lane_unit, time_span)
         return reconstructed
+    
 class AttentionModule(nn.Module):
     def __init__(self, hidden_size):
         super(AttentionModule, self).__init__()
-        self.hidden_size = hidden_size
-        self.attention = nn.Linear(hidden_size * 2, hidden_size * 2)
-        self.attention_combine = nn.Linear(hidden_size * 4, hidden_size * 2)
+        self.attention = nn.Linear(hidden_size * 2, 1)
         
     def forward(self, decoder_hidden, encoder_outputs):
-        # Calculate attention weights
-        attn_weights = F.softmax(
-            self.attention(encoder_outputs), dim=1
-        )
+        # decoder_hidden shape: [batch_size, hidden_size*2]
+        # encoder_outputs shape: [batch_size, time_span, hidden_size*2]
+        
+        batch_size, time_span, hidden_dim = encoder_outputs.size()
+        
+        # Repeat decoder hidden state for each time step
+        decoder_hidden_expanded = decoder_hidden.unsqueeze(1).repeat(1, time_span, 1)
+        
+        # Calculate attention scores
+        attn_scores = self.attention(encoder_outputs).squeeze(-1)  # [batch_size, time_span]
+        attn_weights = F.softmax(attn_scores, dim=1)  # [batch_size, time_span]
         
         # Apply attention weights to encoder outputs
-        attn_applied = torch.bmm(attn_weights.unsqueeze(1), encoder_outputs)
-        attn_applied = attn_applied.squeeze(1)
+        attn_applied = torch.bmm(attn_weights.unsqueeze(1), encoder_outputs)  # [batch_size, 1, hidden_dim]
+        attn_applied = attn_applied.squeeze(1)  # [batch_size, hidden_dim]
         
-        # Combine attention result with decoder hidden state
-        output = torch.cat((decoder_hidden, attn_applied), 1)
-        output = self.attention_combine(output)
-        output = F.relu(output)
-        
-        return output, attn_weights
+        # Return context vector and attention weights
+        return attn_applied, attn_weights
 
 class BidirectionalRNNLaneReconstructorWithAttention(nn.Module):
     def __init__(self, input_size, hidden_size, num_layers, dropout=0.2):
@@ -225,7 +227,7 @@ class BidirectionalRNNLaneReconstructorWithAttention(nn.Module):
         self.sigmoid = nn.Sigmoid()
     
     def forward(self, x):
-        # x shape: (batch_size, time_span, num_lane_unit)
+        # x shape: (batch_size, num_lane_unit, time_span)
         batch_size, num_lane_unit, time_span = x.size()
         x = x.view(batch_size, time_span, num_lane_unit)
         
@@ -238,23 +240,22 @@ class BidirectionalRNNLaneReconstructorWithAttention(nn.Module):
         hidden_backward = hidden[:, 1, :, :]
         hidden = torch.cat([hidden_forward, hidden_backward], dim=2)
         
-        # Initialize decoder input as zero tensor
-        decoder_input = torch.zeros(batch_size, 1, self.hidden_size * 2, 
-                                   device=x.device)
-        
         # Create container for decoder outputs
         decoder_outputs = torch.zeros(batch_size, time_span, 
                                      self.hidden_size * 2, 
                                      device=x.device)
         
+        # Initial decoder hidden state
+        decoder_hidden = hidden
+        
         # Decode step by step with attention
         for t in range(time_span):
             # Apply attention mechanism
-            context, _ = self.attention(hidden[-1], encoder_outputs)
+            context, _ = self.attention(decoder_hidden[-1], encoder_outputs)
             
             # Feed context vector to decoder RNN
-            decoder_input = context.unsqueeze(1)
-            output, hidden = self.decoder(decoder_input, hidden)
+            context_input = context.unsqueeze(1)  # [batch_size, 1, hidden_size*2]
+            output, decoder_hidden = self.decoder(context_input, decoder_hidden)
             
             # Store decoder output
             decoder_outputs[:, t:t+1, :] = output
